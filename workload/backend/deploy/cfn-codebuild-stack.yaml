@@ -160,6 +160,27 @@ Resources:
                 - cd /tmp/upstream && git fetch --depth 1 origin "$UPSTREAM_REF"
                 - cd /tmp/upstream && git checkout --quiet FETCH_HEAD
                 - cd /tmp/upstream && git log --oneline -1
+                # Pin strands-agents-tools below 0.9.0 for the PetFood agent.
+                # Upstream lists it unpinned, and 0.9.0 (2026-11-04) removed
+                # strands_tools.http_request, which petfoodagent-strands-py/agent.py
+                # imports at module load. The container then exits on start,
+                # AWS::BedrockAgentCore::Runtime PetFoodAgent fails with "The
+                # runtime process exited unexpectedly", and DevMicroservicesStack
+                # rolls back. The containers pipeline builds from the repo.zip
+                # uploaded below, and `git archive HEAD` only sees committed
+                # content, so the pin is committed in this throwaway checkout.
+                # Skipped (no-op) when upstream already pins the package or the
+                # file no longer exists at this ref.
+                - |
+                  cd /tmp/upstream
+                  REQ=src/applications/microservices/petfoodagent-strands-py/requirements.txt
+                  if [ -f "$REQ" ] && grep -Eq '^strands-agents-tools[[:space:]]*$' "$REQ"; then
+                    sed -i -E 's/^strands-agents-tools[[:space:]]*$/strands-agents-tools<0.9.0/' "$REQ"
+                    git -c user.name=aiops-poc -c user.email=aiops-poc@localhost commit --quiet -am "aiops-poc: pin strands-agents-tools<0.9.0 for petfoodagent"
+                    echo "Pinned strands-agents-tools<0.9.0 in $REQ"
+                  else
+                    echo "strands-agents-tools pin not needed in $REQ (absent or already pinned)"
+                  fi
                 - export CDK_DIR="/tmp/upstream/src/cdk"
                 - 'echo "CDK directory: $CDK_DIR"'
                 - echo "=== Setting up S3 config bucket ==="

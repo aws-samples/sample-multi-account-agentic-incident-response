@@ -30,6 +30,11 @@ INVESTIGATION_TIMEOUT_SECONDS = int(os.environ.get("INVESTIGATION_TIMEOUT", "600
 BE_ROLE_NAME = os.environ.get("BE_ROLE_NAME", "aiops-backend-domain-read")
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
 
+# Bedrock cross-region inference profile. AgentsInfraStack injects MODEL_ID
+# from config/accounts.json (bedrock.modelId); the default matches that
+# field's template default.
+MODEL_ID = os.environ.get("MODEL_ID", "us.anthropic.claude-sonnet-5-5")
+
 # No REPORT_BUCKET here either, for the same reason. It was read by nothing —
 # archival goes through agents/shared/report.py, which resolves the bucket
 # itself — and its default `aiops-poc-reports` names a bucket that exists in no

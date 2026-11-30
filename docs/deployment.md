@@ -160,8 +160,8 @@ substitute for those beyond the console.
 - **Bedrock model access** must be requested per account, in the region you
   deploy to (`us-east-1` by default). This is a console step and it is easy to
   miss:
-  - **OPS** — Anthropic **Claude Sonnet 4.5** (the fallback agents invoke the
-    cross-region inference profile `us.anthropic.claude-sonnet-4-5-20250929-v1:0`)
+  - **OPS** — Anthropic **Claude Sonnet 5.5** (the fallback agents invoke the
+    cross-region inference profile `us.anthropic.claude-sonnet-5-5`)
     **and Amazon Titan Text Embeddings V2** (`amazon.titan-embed-text-v2:0`,
     used to embed the Knowledge Base corpus).
   - **BE** — Anthropic **Claude** for the upstream PetFood chat agent that the

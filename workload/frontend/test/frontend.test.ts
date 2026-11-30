@@ -91,11 +91,11 @@ describe('FrontendStack', () => {
     });
   });
 
-  test('creates a public ALB', () => {
+  test('creates an internal ALB (reached only through the CloudFront VPC origin)', () => {
     template.hasResourceProperties(
       'AWS::ElasticLoadBalancingV2::LoadBalancer',
       {
-        Scheme: 'internet-facing',
+        Scheme: 'internal',
         Type: 'application',
       },
     );
@@ -213,12 +213,45 @@ describe('FrontendStack', () => {
         }),
         Origins: Match.arrayWith([
           Match.objectLike({
-            CustomOriginConfig: Match.objectLike({
-              OriginProtocolPolicy: 'http-only',
-              HTTPPort: 80,
+            VpcOriginConfig: Match.objectLike({
+              VpcOriginId: Match.anyValue(),
             }),
           }),
         ]),
+      }),
+    });
+  });
+
+  test('VPC BPA exclusions cover only the ALB subnets, and the VPC origin waits for them', () => {
+    const exclusions = template.findResources('AWS::EC2::VPCBlockPublicAccessExclusion');
+    expect(Object.keys(exclusions)).toHaveLength(2);
+
+    const alb = Object.values(
+      template.findResources('AWS::ElasticLoadBalancingV2::LoadBalancer'),
+    )[0];
+    const albSubnetRefs = alb.Properties.Subnets.map((s: { Ref: string }) => s.Ref).sort();
+    const excludedSubnetRefs = Object.values(exclusions)
+      .map((e) => {
+        expect(e.Properties.InternetGatewayExclusionMode).toBe('allow-bidirectional');
+        expect(e.Properties.VpcId).toBeUndefined();
+        return e.Properties.SubnetId.Ref as string;
+      })
+      .sort();
+    expect(excludedSubnetRefs).toEqual(albSubnetRefs);
+    for (const ref of excludedSubnetRefs) {
+      expect(ref).toMatch(/PrivateSubnet/);
+    }
+
+    const vpcOrigin = Object.values(template.findResources('AWS::CloudFront::VpcOrigin'))[0];
+    expect([...vpcOrigin.DependsOn].sort()).toEqual(Object.keys(exclusions).sort());
+  });
+
+  test('CloudFront reaches the ALB through a VPC origin over HTTP:80', () => {
+    template.resourceCountIs('AWS::CloudFront::VpcOrigin', 1);
+    template.hasResourceProperties('AWS::CloudFront::VpcOrigin', {
+      VpcOriginEndpointConfig: Match.objectLike({
+        OriginProtocolPolicy: 'http-only',
+        HTTPPort: 80,
       }),
     });
   });

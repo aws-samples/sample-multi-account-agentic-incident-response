@@ -209,11 +209,11 @@
     },
     "bedrock.modelId": {
       "required": false,
-      "default": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      "default": "us.anthropic.claude-sonnet-5-5",
       "format": "string",
-      "description": "Bedrock model identifier the fallback KB agent invokes, injected as MODEL_ID. This is a cross-region inference profile: the bare foundation-model ID and the sonnet-4 profile are rejected in the authoring account, and profile availability is region- and account-gated, so an account without this profile must override it here.",
+      "description": "Bedrock model identifier both fallback agents invoke, injected as MODEL_ID. This is a cross-region inference profile: bare foundation-model IDs are rejected, Bedrock retires older models to Legacy (Sonnet 4.5 calls began failing in Nov 2026), and profile availability is region- and account-gated, so an account without this profile must override it here.",
       "consumedBy": [
-        "agents/infra/lib/agents-infra-stack.ts (MODEL_ID on the kb agent runtime)"
+        "agents/infra/lib/agents-infra-stack.ts (MODEL_ID on the kb and devops agent runtimes)"
       ]
     },
     "escalation.mode": {
@@ -254,7 +254,7 @@
     "federationIdentifier": "your-federation-identifier"
   },
   "bedrock": {
-    "modelId": "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+    "modelId": "us.anthropic.claude-sonnet-5-5"
   },
   "escalation": {
     "mode": "always"

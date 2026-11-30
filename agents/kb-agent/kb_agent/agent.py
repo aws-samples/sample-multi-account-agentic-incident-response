@@ -12,8 +12,10 @@ Investigation-only, 10-min timeout.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 import signal
 import sys
 from typing import Any
@@ -36,7 +38,7 @@ from .kb_retrieval_tool import kb_retrieve
 _TIMEOUT_SECONDS = int(os.environ.get("INVESTIGATION_TIMEOUT", "600"))  # 10 min
 # Cross-region inference profile ID — the bare foundation-model ID and the
 # sonnet-4 profile are rejected (invalid / provider-marked Legacy) in this account.
-_MODEL_ID = os.environ.get("MODEL_ID", "us.anthropic.claude-sonnet-4-5-20250929-v1:0")
+_MODEL_ID = os.environ.get("MODEL_ID", "us.anthropic.claude-sonnet-5-5")
 _REGION = os.environ.get("AWS_REGION", "us-east-1")
 
 # Escalation steering: "always" is a demo-reliability setting — the agent
@@ -187,6 +189,80 @@ def create_agent() -> Agent:
     return agent
 
 
+_CONFIDENCE_LEVELS = ("high", "medium", "low")
+_FENCED_JSON = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
+# Free text when the agent returns no parseable JSON — enough for the caller
+# to read the analysis, short enough to stay well inside an MCP response.
+_MAX_FALLBACK_CHARS = 4000
+
+
+def _extract_answer_json(text: str) -> dict | None:
+    """Return the agent's JSON report, or None if the text holds none.
+
+    The system prompt asks for a JSON report and the model usually wraps it
+    in a ```json fence, sometimes after prose. Fenced blocks are tried last
+    first (the final answer comes last); then the outermost {...} span.
+    """
+    candidates = list(reversed(_FENCED_JSON.findall(text)))
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end > start:
+        candidates.append(text[start:end + 1])
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
+def _as_lines(value: Any) -> list[str]:
+    """Normalise a str-or-list field from the model into a list of strings."""
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    return []
+
+
+def _apply_agent_answer(report: InvestigationReport, text: str, symptom: str) -> None:
+    """Fill the report from the agent's answer text.
+
+    Uses the JSON report the system prompt asks for. Fields the report schema
+    has no slot for (recommended_checks, kb_citations) are appended to the
+    root-cause description so the caller still receives them. If the answer
+    is not JSON, its text becomes the description, so the report is never
+    empty when the agent did answer.
+    """
+    answer = _extract_answer_json(text)
+    if answer is None:
+        report.business_impact = symptom
+        report.root_cause.description = text.strip()[:_MAX_FALLBACK_CHARS]
+        return
+
+    report.business_impact = str(answer.get("business_impact") or symptom).strip()
+
+    root = answer.get("root_cause")
+    if not isinstance(root, dict):
+        root = {"description": root} if root else {}
+    fault_id = str(root.get("fault_id") or "").strip()
+    report.root_cause.fault_id = fault_id or "unknown"
+    confidence = str(root.get("confidence") or "").strip().lower()
+    report.root_cause.confidence = confidence if confidence in _CONFIDENCE_LEVELS else "low"
+
+    parts = [str(root.get("description") or "").strip()]
+    checks = _as_lines(answer.get("recommended_checks"))
+    if checks:
+        parts.append("Recommended checks:\n" + "\n".join(f"- {c}" for c in checks))
+    citations = _as_lines(answer.get("kb_citations"))
+    if citations:
+        parts.append("KB citations: " + ", ".join(citations))
+    report.root_cause.description = "\n\n".join(p for p in parts if p)
+
+    report.remediation = _as_lines(answer.get("remediation"))
+
+
 def investigate(symptom: str) -> InvestigationReport:
     """Run a full investigation and return a structured report.
 
@@ -220,11 +296,11 @@ def investigate(symptom: str) -> InvestigationReport:
             result = agent(prompt)
             response_text = str(result)
 
-            # Parse structured response from agent
+            # Copy the agent's JSON answer into the report. Without this the
+            # report (archived, and returned to the calling DevOps Agent over
+            # MCP) carried an empty root cause however good the answer was.
             report.status = "completed"
-            report.business_impact = symptom
-            # The agent's response contains the analysis
-            # In production, we'd parse the structured JSON from the response
+            _apply_agent_answer(report, response_text, symptom)
 
         except TimeoutError:
             # Log so runtime (CloudWatch) logs capture the timeout — otherwise
