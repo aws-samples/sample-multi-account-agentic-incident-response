@@ -149,7 +149,7 @@ describe('loadAccounts template defaults', () => {
 
     const resolved = loadAccounts({ configPath, env: {} });
 
-    expect(resolved.bedrock.modelId).toBe('us.anthropic.claude-sonnet-4-5-20250929-v1:0');
+    expect(resolved.bedrock.modelId).toBe('us.anthropic.claude-sonnet-5-5');
     expect(resolved.escalation.mode).toBe('always');
   });
 

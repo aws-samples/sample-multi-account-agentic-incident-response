@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from strands import Agent
+from strands.models.bedrock import BedrockModel
 
 _agents_dir = Path(__file__).resolve().parent.parent.parent.parent
 if str(_agents_dir) not in sys.path:
@@ -28,7 +29,7 @@ from agents.shared.report import (  # noqa: E402
     Telemetry,
 )
 
-from .config import INVESTIGATION_TIMEOUT_SECONDS  # noqa: E402
+from .config import AWS_REGION, INVESTIGATION_TIMEOUT_SECONDS, MODEL_ID  # noqa: E402
 from .prompt import build_system_prompt  # noqa: E402
 
 # NOTE: telemetry tools (src/tools.py, ALL_TOOLS) are deliberately NOT wired
@@ -42,7 +43,12 @@ def create_agent() -> Agent:
     runbook/playbook skills embedded in the system prompt.
     """
     system_prompt = build_system_prompt()
+    # MODEL_ID is injected by agents/infra from config/accounts.json
+    # (bedrock.modelId). Without an explicit model, Strands uses its own
+    # default, which changes between releases.
+    model = BedrockModel(model_id=MODEL_ID, region_name=AWS_REGION)
     agent = Agent(
+        model=model,
         system_prompt=system_prompt,
         tools=[],
     )

@@ -17,7 +17,7 @@ describe('AgentsInfraStack', () => {
       peer: 'both',
       skillsEnabled: true,
       escalationEmail: 'ops-team@example.com',
-      modelId: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+      modelId: 'us.anthropic.claude-sonnet-5-5',
       escalationMode: 'always',
     };
     const stack = new AgentsInfraStack(app, 'TestStack', stackProps);
@@ -416,7 +416,17 @@ describe('AgentsInfraStack', () => {
       (r: any) => r.Properties.AgentRuntimeName === 'backend_kb_agent',
     ) as any;
     expect(kb.Properties.EnvironmentVariables.MODEL_ID).toBe(
-      'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+      'us.anthropic.claude-sonnet-5-5',
+    );
+  });
+
+  test('devops runtime carries the same configured MODEL_ID as the kb runtime', () => {
+    const runtimes = template.findResources('AWS::BedrockAgentCore::Runtime');
+    const devops = Object.values(runtimes).find(
+      (r: any) => r.Properties.AgentRuntimeName === 'backend_devops_agent',
+    ) as any;
+    expect(devops.Properties.EnvironmentVariables.MODEL_ID).toBe(
+      'us.anthropic.claude-sonnet-5-5',
     );
   });
 

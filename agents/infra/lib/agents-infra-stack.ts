@@ -448,6 +448,10 @@ export class AgentsInfraStack extends cdk.Stack {
         SERVE_PROTOCOL: 'MCP',
         SKILLS_DIR: '/app/agents/skills',
         SKILLS_ENABLED: String(skillsEnabled),
+        // Same configured model as the kb agent (bedrock.modelId). Without it
+        // the agent falls back to the installed Strands version's default
+        // model, which changes between releases.
+        MODEL_ID: modelId,
       },
     });
     devopsRuntime.node.addDependency(agentTaskRole);
@@ -465,8 +469,9 @@ export class AgentsInfraStack extends cdk.Stack {
       environmentVariables: {
         ...commonAgentEnv,
         SERVE_PROTOCOL: 'MCP',
-        // Cross-region inference profile — the bare foundation-model ID and
-        // the sonnet-4 profile are rejected in this account. Sourced from
+        // Cross-region inference profile — bare foundation-model IDs are
+        // rejected, and Bedrock retires older models to Legacy (Sonnet 4.5
+        // became Legacy in Nov 2026 and calls began failing). Sourced from
         // config/accounts.json (bedrock.modelId), whose template default is
         // this PoC's verified profile.
         MODEL_ID: modelId,

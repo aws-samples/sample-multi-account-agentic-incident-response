@@ -8,7 +8,9 @@ dependencies = [
     "strands-agents>=0.1.0",
     "strands-agents-tools>=0.1.0",
     "a2a-sdk>=0.2.0",
-    "mcp[cli]>=1.9.0",
+    # <2: mcp 2.x removed mcp.server.fastmcp (renamed MCPServer), which
+    # src/mcp_server.py imports — the runtime exits on start under 2.x.
+    "mcp[cli]>=1.9.0,<2",
     "boto3>=1.35.0",
     "uvicorn>=0.30.0",
     "starlette>=0.38.0",

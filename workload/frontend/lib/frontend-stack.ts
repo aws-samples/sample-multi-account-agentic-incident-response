@@ -164,7 +164,13 @@ export class FrontendStack extends cdk.Stack {
             PETFOOD_AGENT_RUNTIME_ARN_NAME: 'petfoodagent-runtime-arn',
           },
         },
-        publicLoadBalancer: true,
+        // Internal ALB in the private subnets. CloudFront reaches it through a
+        // VPC origin (below) over a private connection, so the ALB has no
+        // public address. An internet-facing ALB stops working in any account
+        // where VPC Block Public Access is set to block-ingress: inbound
+        // internet traffic is dropped at the internet gateway, CloudFront
+        // cannot connect, and every request returns 504.
+        publicLoadBalancer: false,
         // Do NOT open the listener to 0.0.0.0/0 — the ALB only accepts
         // traffic from CloudFront origin-facing IPs (see ingress rule below).
         openListener: false,
@@ -193,11 +199,24 @@ export class FrontendStack extends cdk.Stack {
     const cfnListener = this.service.listener.node.defaultChild as cdk.CfnResource;
     cfnListener.overrideLogicalId('PetsiteServiceLBPublicListenerV2');
 
+    // The ALB moved from internet-facing to internal, which replaces it, and
+    // its listener with it. A target group can be attached to only one load
+    // balancer, so the replacement listener cannot adopt the old target group
+    // while the old ALB still holds it ("target groups cannot be associated
+    // with more than one load balancer"). A new logical ID makes
+    // CloudFormation create a fresh target group for the new ALB; the ECS
+    // service is updated in place to register its tasks with it, and the old
+    // ALB, listener and target group are removed in the cleanup phase.
+    const cfnTargetGroup = this.service.targetGroup.node.defaultChild as cdk.CfnResource;
+    cfnTargetGroup.overrideLogicalId('PetsiteServiceLBInternalTargetGroup');
+
     // ================================================================
     // Security: restrict ALB ingress to CloudFront origin-facing IPs
-    // The ALB is internet-facing but only reachable through CloudFront,
-    // via the AWS-managed prefix list
-    // `com.amazonaws.global.cloudfront.origin-facing`.
+    // The ALB is internal and only reachable through the CloudFront VPC
+    // origin. VPC-origin traffic arrives from CloudFront origin-facing
+    // addresses, so the AWS-managed prefix list
+    // `com.amazonaws.global.cloudfront.origin-facing` is the documented
+    // ingress source for an IPv4 VPC origin.
     // ================================================================
     const cfPrefixListId = props.cfPrefixListIdOverride ??
       ec2.PrefixList.fromLookup(this, 'CloudFrontOriginFacing', {
@@ -211,6 +230,33 @@ export class FrontendStack extends cdk.Stack {
     );
 
     // ================================================================
+    // VPC Block Public Access: scoped exclusions for the ALB's subnets
+    // Accounts may have VPC BPA set to block-ingress (it is applied
+    // automatically to some accounts). In that mode CloudFront cannot create
+    // the VPC origin's ENIs in a blocked subnet ("You can't update an endpoint
+    // group that has endpoints in a subnet with Block Public Access enabled"),
+    // so the ALB's subnets — and only those — are excluded. They are the
+    // private subnets: no public IPs and no route to the internet gateway, so
+    // the exclusion makes nothing in them internet-reachable. CloudFront stays
+    // the only way in, and the ALB security group still admits only the
+    // CloudFront origin-facing prefix list. BPA stays on for every other
+    // subnet in the account. In ingress-only BPA only bidirectional exclusions
+    // apply. An exclusion is a no-op in an account without BPA.
+    // ================================================================
+    const albSubnets = vpc.selectSubnets({ subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS });
+    const bpaExclusions = albSubnets.subnets.map((subnet, index) =>
+      new ec2.CfnVPCBlockPublicAccessExclusion(this, `AlbSubnetBpaExclusion${index}`, {
+        internetGatewayExclusionMode: 'allow-bidirectional',
+        subnetId: subnet.subnetId,
+      }),
+    );
+
+    const petsiteOrigin = origins.VpcOrigin.withApplicationLoadBalancer(this.service.loadBalancer, {
+      protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
+      httpPort: 80,
+    });
+
+    // ================================================================
     // CloudFront distribution fronting the ALB
     // Caching disabled + all-viewer origin request policy: petsite is a
     // dynamic app, CloudFront is here for access control (TLS + managed
@@ -219,16 +265,23 @@ export class FrontendStack extends cdk.Stack {
     const distribution = new cloudfront.Distribution(this, 'PetsiteDistribution', {
       comment: 'aiops-poc petsite (fronts the ALB; ALB is not publicly reachable)',
       defaultBehavior: {
-        origin: new origins.LoadBalancerV2Origin(this.service.loadBalancer, {
-          protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
-          httpPort: 80,
-        }),
+        // VPC origin: CloudFront connects to the internal ALB through a
+        // service-managed ENI in the VPC, never via the internet gateway.
+        origin: petsiteOrigin,
         viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
         allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
         cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
         originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER,
       },
     });
+
+    // The VPC origin resource is created by VpcOrigin when the distribution
+    // binds it; it must wait for the BPA exclusions to exist.
+    for (const child of distribution.node.findAll()) {
+      if (child instanceof cloudfront.CfnVpcOrigin) {
+        bpaExclusions.forEach((exclusion) => child.addDependency(exclusion));
+      }
+    }
 
     // petsite reads its configuration from SSM under the /petstore prefix at
     // startup (via Amazon.Extensions.Configuration.SystemsManager, using the

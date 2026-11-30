@@ -17,8 +17,13 @@
 #   Wave 3a (parallel):
 #     BE:  aiops-poc-upstream-backend — CodeBuild deployer stack
 #     BE:  DevApplicationsStack       — upstream PetAdoptions applications
+#     BE:  DevMicroservicesStack      — upstream petsite/microservices; imports
+#                                       DevComputeStack + DevStorageStack +
+#                                       DevCoreStack exports, so it must go first
+#   Wave 3b (parallel):
 #     BE:  DevComputeStack            — upstream ECS/EKS compute (slow)
-#   Wave 3b:
+#     BE:  DevStorageStack            — upstream Aurora/DynamoDB/assets bucket
+#   Wave 3c:
 #     BE:  DevCoreStack               — upstream VPC/core (children must be gone)
 #
 # Safety:
@@ -31,8 +36,10 @@
 #     and retries the delete once.
 #
 # Post-stack cleanup:
-#   - OPS Secrets Manager secret aiops-poc/webhook-credentials (force delete,
-#     recreated by register-webhook.sh on redeploy)
+#   - OPS Secrets Manager secrets under the aiops-poc/ prefix (force delete,
+#     recreated by the register-*.sh scripts on redeploy)
+#   - OPS DevOps Agent services named aiops-poc-* (deregister-service; they are
+#     account-level, pin the old runtime ARN and break a later re-registration)
 #   - Script-created SSM parameters under /aiops-poc and /petstore in all
 #     three accounts
 #
@@ -303,32 +310,82 @@ start_delete "$BE_PROFILE" "BackendOverlayStack"
 wait_delete "$BE_PROFILE" "BackendOverlayStack" 30 || WAVE_FAILURES=$((WAVE_FAILURES+1))
 
 # ─── Wave 3a ─────────────────────────────────────────────────────────────────
-banner "Wave 3a: BE upstream children + CodeBuild deployer (parallel, slow)"
+# DevMicroservicesStack consumes exports from DevComputeStack (ECS/EKS cluster
+# names), DevStorageStack (assets bucket) and DevCoreStack (VPC/subnets), so it
+# has to be gone before any of them — otherwise those deletes fail on the
+# in-use exports.
+banner "Wave 3a: BE upstream leaf stacks + CodeBuild deployer (parallel, slow)"
 start_delete "$BE_PROFILE" "aiops-poc-upstream-backend"
 start_delete "$BE_PROFILE" "DevApplicationsStack"
-start_delete "$BE_PROFILE" "DevComputeStack"
+start_delete "$BE_PROFILE" "DevMicroservicesStack"
 
 echo ""
-echo ">>> Waiting on Wave 3a deletions (EKS/ECS teardown is slow)..."
+echo ">>> Waiting on Wave 3a deletions (petsite/microservices teardown is slow)..."
 wait_delete "$BE_PROFILE" "aiops-poc-upstream-backend" 30 || WAVE_FAILURES=$((WAVE_FAILURES+1))
 wait_delete "$BE_PROFILE" "DevApplicationsStack" 60 || WAVE_FAILURES=$((WAVE_FAILURES+1))
-wait_delete "$BE_PROFILE" "DevComputeStack" 120 || WAVE_FAILURES=$((WAVE_FAILURES+1))
+wait_delete "$BE_PROFILE" "DevMicroservicesStack" 90 || WAVE_FAILURES=$((WAVE_FAILURES+1))
 
 # ─── Wave 3b ─────────────────────────────────────────────────────────────────
-banner "Wave 3b: BE DevCoreStack (VPC/core, after children)"
+banner "Wave 3b: BE upstream compute + storage (parallel, slow)"
+start_delete "$BE_PROFILE" "DevComputeStack"
+start_delete "$BE_PROFILE" "DevStorageStack"
+
+echo ""
+echo ">>> Waiting on Wave 3b deletions (EKS/ECS and Aurora teardown is slow)..."
+wait_delete "$BE_PROFILE" "DevComputeStack" 120 || WAVE_FAILURES=$((WAVE_FAILURES+1))
+wait_delete "$BE_PROFILE" "DevStorageStack" 90 || WAVE_FAILURES=$((WAVE_FAILURES+1))
+
+# ─── Wave 3c ─────────────────────────────────────────────────────────────────
+banner "Wave 3c: BE DevCoreStack (VPC/core, after children)"
 start_delete "$BE_PROFILE" "DevCoreStack"
 wait_delete "$BE_PROFILE" "DevCoreStack" 90 || WAVE_FAILURES=$((WAVE_FAILURES+1))
 
 # ─── Non-CFN cleanup ─────────────────────────────────────────────────────────
 banner "Post-stack cleanup: secrets + script-created SSM parameters"
 
-echo ">>> Deleting OPS webhook secret (recreated by register-webhook.sh on redeploy)..."
-aws secretsmanager delete-secret \
-  --secret-id "aiops-poc/webhook-credentials" \
-  --force-delete-without-recovery \
-  --profile "$OPS_PROFILE" --region "$REGION" > /dev/null 2>&1 \
-  && echo "    deleted: aiops-poc/webhook-credentials" \
-  || echo "    not present: aiops-poc/webhook-credentials"
+# Every script-created secret lives under the aiops-poc/ prefix (app-team and
+# platform webhook credentials, the platform-space A2A token, …), so discover
+# them by prefix instead of naming each one — a new register-*.sh secret is then
+# cleaned up without touching this script.
+echo ">>> Deleting OPS aiops-poc/* secrets (recreated by the register-*.sh scripts on redeploy)..."
+OPS_SECRETS=$(aws secretsmanager list-secrets \
+  --profile "$OPS_PROFILE" --region "$REGION" \
+  --query "SecretList[?starts_with(Name, 'aiops-poc/')].Name" --output text 2>/dev/null || true)
+if [[ -z "$OPS_SECRETS" || "$OPS_SECRETS" == "None" ]]; then
+  echo "    no aiops-poc/* secrets present"
+else
+  for secret in $OPS_SECRETS; do
+    assert_not_protected "$secret"
+    aws secretsmanager delete-secret \
+      --secret-id "$secret" \
+      --force-delete-without-recovery \
+      --profile "$OPS_PROFILE" --region "$REGION" > /dev/null 2>&1 \
+      && echo "    deleted: $secret" \
+      || echo "    FAILED to delete: $secret"
+  done
+fi
+
+# DevOps Agent services are account-level registrations, not stack resources.
+# Left behind they pin the OLD AgentCore runtime ARN, so a later
+# register-fallback-agents-mcp.sh reuses the stale service by name and fails
+# AssociateService with "No endpoint or agent found with qualifier 'DEFAULT'".
+# deregister-service is the operation name — there is no delete-service.
+echo ">>> Deregistering OPS aiops-poc-* DevOps Agent services (stale ARNs break redeploy)..."
+AGENT_SERVICES=$(aws devops-agent list-services \
+  --profile "$OPS_PROFILE" --region "$REGION" \
+  --query "services[?starts_with(name, 'aiops-poc-')].[serviceId,name]" --output text 2>/dev/null || true)
+if [[ -z "$AGENT_SERVICES" ]]; then
+  echo "    no aiops-poc-* services present (or devops-agent API unavailable)"
+else
+  while IFS=$'\t' read -r svc_id svc_name; do
+    [[ -z "$svc_id" ]] && continue
+    assert_not_protected "$svc_name"
+    aws devops-agent deregister-service --service-id "$svc_id" \
+      --profile "$OPS_PROFILE" --region "$REGION" > /dev/null 2>&1 \
+      && echo "    deregistered: $svc_name ($svc_id)" \
+      || echo "    FAILED to deregister: $svc_name ($svc_id)"
+  done <<< "$AGENT_SERVICES"
+fi
 
 cleanup_ssm_path() { # profile path
   local profile="$1" path="$2" names
